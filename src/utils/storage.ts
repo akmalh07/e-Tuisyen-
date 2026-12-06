@@ -43,22 +43,22 @@ export function loadAppState(): AppStateData {
     const rawGrades = localStorage.getItem(STORAGE_KEYS.GRADES);
 
     return {
-      settings: rawSettings ? JSON.parse(rawSettings) : initialSettings,
+      settings: rawSettings ? JSON.parse(rawSettings) : { ...initialSettings, isSampleDataCleared: true },
       classes: rawClasses ? JSON.parse(rawClasses) : initialClasses,
-      students: rawStudents ? JSON.parse(rawStudents) : initialStudents,
-      payments: rawPayments ? JSON.parse(rawPayments) : initialPayments,
-      attendance: rawAttendance ? JSON.parse(rawAttendance) : initialAttendance,
-      grades: rawGrades ? JSON.parse(rawGrades) : initialGrades,
+      students: rawStudents ? JSON.parse(rawStudents) : [],
+      payments: rawPayments ? JSON.parse(rawPayments) : [],
+      attendance: rawAttendance ? JSON.parse(rawAttendance) : [],
+      grades: rawGrades ? JSON.parse(rawGrades) : [],
     };
   } catch (error) {
     console.error('Ralat membaca storan tempatan, menggunakan data lalai:', error);
     return {
-      settings: initialSettings,
+      settings: { ...initialSettings, isSampleDataCleared: true },
       classes: initialClasses,
-      students: initialStudents,
-      payments: initialPayments,
-      attendance: initialAttendance,
-      grades: initialGrades,
+      students: [],
+      payments: [],
+      attendance: [],
+      grades: [],
     };
   }
 }

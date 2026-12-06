@@ -66,15 +66,15 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   // Available months list for selector
   const availableMonths = React.useMemo(() => {
     const setMonths = new Set(payments.map(p => p.month));
-    setMonths.add('2026-10');
+    setMonths.add('2026-11');
     setMonths.add(todayMonth);
     return Array.from(setMonths).sort().reverse();
   }, [payments, todayMonth]);
 
-  // Selected dashboard view month (defaults to '2026-10')
-  const [selectedMonth, setSelectedMonth] = React.useState<string>('2026-10');
+  // Selected dashboard view month (defaults to current calendar month)
+  const [selectedMonth, setSelectedMonth] = React.useState<string>(todayMonth);
 
-  const currentMonth = availableMonths.includes(selectedMonth) ? selectedMonth : '2026-10';
+  const currentMonth = availableMonths.includes(selectedMonth) ? selectedMonth : todayMonth;
 
   // Month payment statistics strictly for active registered students
   const currentMonthPayments = payments.filter(

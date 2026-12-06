@@ -112,55 +112,56 @@ export async function testConnection() {
 }
 testConnection();
 
-// Seed initial data to Firestore ONLY IF never cleared by user
-export async function seedInitialFirestoreData() {
+// Seed initial center settings and class schedule templates to Firestore if empty (never auto-seed sample students)
+export async function seedInitialFirestoreData(includeSampleStudents = false) {
   try {
     const settingsSnap = await getDocs(collection(db, 'settings'));
-    if (!settingsSnap.empty) {
+    if (!includeSampleStudents && !settingsSnap.empty) {
       const settingsData = settingsSnap.docs[0].data();
       if (settingsData && settingsData.isSampleDataCleared) {
         return; // User explicitly cleared sample data!
       }
     }
 
-    const studentsSnap = await getDocs(collection(db, 'students'));
-    if (!studentsSnap.empty) {
-      return; // Already populated
+    const classesSnap = await getDocs(collection(db, 'classes'));
+    const batch = writeBatch(db);
+    let hasWrites = false;
+
+    if (settingsSnap.empty || includeSampleStudents) {
+      batch.set(doc(db, 'settings', 'main'), sanitizeForFirestore({
+        ...initialSettings,
+        isSampleDataCleared: !includeSampleStudents
+      }));
+      hasWrites = true;
     }
 
-    console.log('Seeding initial data to Firestore...');
-    const batch = writeBatch(db);
+    if (classesSnap.empty || includeSampleStudents) {
+      initialClasses.forEach(c => {
+        batch.set(doc(db, 'classes', c.id), sanitizeForFirestore(c));
+      });
+      hasWrites = true;
+    }
 
-    // Settings
-    batch.set(doc(db, 'settings', 'main'), sanitizeForFirestore({ ...initialSettings, isSampleDataCleared: false }));
+    if (includeSampleStudents) {
+      initialStudents.forEach(s => {
+        batch.set(doc(db, 'students', s.id), sanitizeForFirestore(s));
+      });
+      initialPayments.forEach(p => {
+        batch.set(doc(db, 'payments', p.id), sanitizeForFirestore(p));
+      });
+      initialAttendance.forEach(a => {
+        batch.set(doc(db, 'attendance', a.id), sanitizeForFirestore(a));
+      });
+      initialGrades.forEach(g => {
+        batch.set(doc(db, 'grades', g.id), sanitizeForFirestore(g));
+      });
+      hasWrites = true;
+    }
 
-    // Students
-    initialStudents.forEach(s => {
-      batch.set(doc(db, 'students', s.id), sanitizeForFirestore(s));
-    });
-
-    // Classes
-    initialClasses.forEach(c => {
-      batch.set(doc(db, 'classes', c.id), sanitizeForFirestore(c));
-    });
-
-    // Payments
-    initialPayments.forEach(p => {
-      batch.set(doc(db, 'payments', p.id), sanitizeForFirestore(p));
-    });
-
-    // Attendance
-    initialAttendance.forEach(a => {
-      batch.set(doc(db, 'attendance', a.id), sanitizeForFirestore(a));
-    });
-
-    // Grades
-    initialGrades.forEach(g => {
-      batch.set(doc(db, 'grades', g.id), sanitizeForFirestore(g));
-    });
-
-    await batch.commit();
-    console.log('Initial Firestore data seeded successfully!');
+    if (hasWrites) {
+      await batch.commit();
+      console.log('Initial Firestore baseline data ready!');
+    }
   } catch (err) {
     console.error('Error seeding initial Firestore data:', err);
   }
@@ -211,19 +212,19 @@ export async function clearAllFirestoreData() {
 
 // Real-time listener subscriber across all 6 collections
 export function subscribeToRealtimeAppState(
-  onUpdate: (data: Partial<AppStateData>) => void
+  onUpdate: (data: Partial<AppStateData>, sourceCollection?: string) => void
 ) {
-  // Ensure initial seed check
-  seedInitialFirestoreData();
+  // Ensure initial baseline settings/classes check
+  seedInitialFirestoreData(false);
 
   const unsubSettings = onSnapshot(
     collection(db, 'settings'),
     (snapshot) => {
       if (!snapshot.empty) {
         const docData = snapshot.docs[0].data() as CenterSettings;
-        onUpdate({ settings: docData });
+        onUpdate({ settings: docData }, 'settings');
       } else {
-        onUpdate({ settings: initialSettings });
+        onUpdate({ settings: { ...initialSettings, isSampleDataCleared: true } }, 'settings');
       }
     },
     (err) => handleFirestoreError(err, OperationType.LIST, 'settings')
@@ -233,7 +234,7 @@ export function subscribeToRealtimeAppState(
     collection(db, 'students'),
     (snapshot) => {
       const list = snapshot.docs.map(doc => doc.data() as Student);
-      onUpdate({ students: list });
+      onUpdate({ students: list }, 'students');
     },
     (err) => handleFirestoreError(err, OperationType.LIST, 'students')
   );
@@ -242,7 +243,7 @@ export function subscribeToRealtimeAppState(
     collection(db, 'classes'),
     (snapshot) => {
       const list = snapshot.docs.map(doc => doc.data() as ClassSession);
-      onUpdate({ classes: list });
+      onUpdate({ classes: list }, 'classes');
     },
     (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
   );
@@ -251,7 +252,7 @@ export function subscribeToRealtimeAppState(
     collection(db, 'payments'),
     (snapshot) => {
       const list = snapshot.docs.map(doc => doc.data() as PaymentRecord);
-      onUpdate({ payments: list });
+      onUpdate({ payments: list }, 'payments');
     },
     (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
   );
@@ -260,7 +261,7 @@ export function subscribeToRealtimeAppState(
     collection(db, 'attendance'),
     (snapshot) => {
       const list = snapshot.docs.map(doc => doc.data() as AttendanceRecord);
-      onUpdate({ attendance: list });
+      onUpdate({ attendance: list }, 'attendance');
     },
     (err) => handleFirestoreError(err, OperationType.LIST, 'attendance')
   );
@@ -269,7 +270,7 @@ export function subscribeToRealtimeAppState(
     collection(db, 'grades'),
     (snapshot) => {
       const list = snapshot.docs.map(doc => doc.data() as GradeRecord);
-      onUpdate({ grades: list });
+      onUpdate({ grades: list }, 'grades');
     },
     (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
   );
@@ -385,7 +386,7 @@ export async function resetFirestoreToSampleData() {
         await batch.commit();
       }
     }
-    await seedInitialFirestoreData();
+    await seedInitialFirestoreData(true);
   } catch (err) {
     console.error('Error resetting Firestore:', err);
   }

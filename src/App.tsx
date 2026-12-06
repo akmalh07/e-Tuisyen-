@@ -63,70 +63,100 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const [loadedCollections, setLoadedCollections] = useState<Set<string>>(() => new Set());
+  const isFirestoreSynced = loadedCollections.has('students') && loadedCollections.has('payments');
+
   // Real-time Cloud Firestore synchronization across all devices
   useEffect(() => {
-    const unsubscribe = subscribeToRealtimeAppState((partialData) => {
+    const unsubscribe = subscribeToRealtimeAppState((partialData, sourceCollection) => {
       setAppState(prev => ({
         ...prev,
         ...partialData
       }));
+      if (sourceCollection) {
+        setLoadedCollections(prev => {
+          if (prev.has(sourceCollection)) return prev;
+          const next = new Set(prev);
+          next.add(sourceCollection);
+          return next;
+        });
+      }
     });
     return () => unsubscribe();
   }, []);
 
   // Save state to localStorage as secondary offline cache
   useEffect(() => {
+    if (!isFirestoreSynced) return;
     saveAppState(appState);
-  }, [appState]);
+  }, [appState, isFirestoreSynced]);
 
-  // One-time wipe of sample student data as explicitly requested by user
+  // Auto-generate monthly fee bills for active user-registered students once Firestore is synced
   useEffect(() => {
-    // If sample data has not been marked as cleared, wipe it immediately
-    if (!appState.settings.isSampleDataCleared || appState.students.some(s => s.id === 'std-1' || s.id === 'std-2')) {
-      clearAllFirestoreData();
-    }
-  }, [appState.settings.isSampleDataCleared, appState.students]);
+    if (!isFirestoreSynced || appState.students.length === 0) return;
 
-  // Auto-generate current calendar month fee bills for active user-registered students
-  useEffect(() => {
-    if (appState.students.length === 0) return;
     const currentCalendarMonth = new Date().toISOString().substring(0, 7);
 
-    const activeStudents = appState.students.filter(student => {
-      if (student.monthlyFee <= 0 || student.status !== 'active') return false;
-      const regMonth = student.registrationDate && student.registrationDate.length >= 7 
-        ? student.registrationDate.substring(0, 7) 
-        : currentCalendarMonth;
-      return regMonth <= currentCalendarMonth;
+    // Target months to ensure active eligible students have invoices:
+    // - Current calendar month (e.g. 2026-12)
+    // - Any billing month >= '2026-11' that already has active invoices (e.g. 2026-11)
+    const targetMonthsSet = new Set<string>([currentCalendarMonth]);
+    appState.payments.forEach(p => {
+      if (p.month >= '2026-11' && p.month <= currentCalendarMonth) {
+        targetMonthsSet.add(p.month);
+      }
     });
 
-    const missingBills = activeStudents.filter(student => {
-      return !appState.payments.some(p => p.studentId === student.id && p.month === currentCalendarMonth);
+    const targetMonths = Array.from(targetMonthsSet).sort();
+    const pendingNewBills: PaymentRecord[] = [];
+
+    targetMonths.forEach(monthStr => {
+      const activeEligibleForMonth = appState.students.filter(student => {
+        if (student.monthlyFee <= 0 || student.status !== 'active') return false;
+        const regMonth = student.registrationDate && student.registrationDate.length >= 7
+          ? student.registrationDate.substring(0, 7)
+          : currentCalendarMonth;
+        if (monthStr < regMonth) return false;
+        if (student.exitDate && student.exitDate.length >= 7) {
+          const exitMonth = student.exitDate.substring(0, 7);
+          if (monthStr > exitMonth) return false;
+        }
+        return true;
+      });
+
+      activeEligibleForMonth.forEach(student => {
+        const alreadyExists = appState.payments.some(
+          p => p.studentId === student.id && p.month === monthStr
+        );
+        if (!alreadyExists) {
+          const seqNum = appState.payments.length + pendingNewBills.length + 1;
+          const nextReceiptNum = `${appState.settings.receiptPrefix}-${String(seqNum).padStart(4, '0')}`;
+          pendingNewBills.push({
+            id: `pay-${monthStr}-${student.id}`,
+            receiptNumber: nextReceiptNum,
+            studentId: student.id,
+            month: monthStr,
+            amountDue: student.monthlyFee,
+            amountPaid: 0,
+            paymentMethod: 'DuitNow / Bank Transfer',
+            status: 'unpaid',
+            receivedBy: appState.settings.principalName,
+            notes: `Invois yuran bulanan (${formatMonthNameMalay(monthStr)})`
+          });
+        }
+      });
     });
 
-    if (missingBills.length > 0) {
-      missingBills.forEach(async (student, idx) => {
-        const nextReceiptNum = `${appState.settings.receiptPrefix}-${String(appState.payments.length + idx + 1).padStart(4, '0')}`;
-        const newPayment: PaymentRecord = {
-          id: `pay-${currentCalendarMonth}-${student.id}`,
-          receiptNumber: nextReceiptNum,
-          studentId: student.id,
-          month: currentCalendarMonth,
-          amountDue: student.monthlyFee,
-          amountPaid: 0,
-          paymentMethod: 'DuitNow / Bank Transfer',
-          status: 'unpaid',
-          receivedBy: appState.settings.principalName,
-          notes: `Invois yuran bulanan (${formatMonthNameMalay(currentCalendarMonth)})`
-        };
-        await syncPaymentToFirestore(newPayment);
+    if (pendingNewBills.length > 0) {
+      pendingNewBills.forEach(async (bill) => {
+        await syncPaymentToFirestore(bill);
       });
     }
-  }, [appState.students, appState.payments, appState.settings]);
+  }, [isFirestoreSynced, appState.students, appState.payments, appState.settings]);
 
   // Handlers: Student
   const handleAddStudent = async (newStudentData: Omit<Student, 'id'>) => {
-    const newId = `std-${Date.now()}`;
+    const newId = `std-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newStudent: Student = {
       ...newStudentData,
       id: newId
@@ -136,10 +166,10 @@ export default function App() {
       ? newStudent.registrationDate.substring(0, 7)
       : new Date().toISOString().substring(0, 7);
 
-    if (newStudent.monthlyFee > 0) {
+    if (newStudent.monthlyFee > 0 && newStudent.status === 'active') {
       const receiptNo = `${appState.settings.receiptPrefix}-${String(appState.payments.length + 1).padStart(4, '0')}`;
       const newPayment: PaymentRecord = {
-        id: `pay-${Date.now()}`,
+        id: `pay-${regMonth}-${newId}`,
         receiptNumber: receiptNo,
         studentId: newId,
         month: regMonth,
@@ -209,9 +239,14 @@ export default function App() {
   };
 
   const handleAddPayment = async (newPaymentData: Omit<PaymentRecord, 'id'>) => {
+    const deterministicId = `pay-${newPaymentData.month}-${newPaymentData.studentId}`;
+    const alreadyExistsWithId = appState.payments.some(p => p.id === deterministicId);
+    const uniqueId = alreadyExistsWithId
+      ? `${deterministicId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      : deterministicId;
     const newPayment: PaymentRecord = {
       ...newPaymentData,
-      id: `pay-${Date.now()}`
+      id: uniqueId
     };
     await syncPaymentToFirestore(newPayment);
   };
@@ -358,6 +393,7 @@ export default function App() {
             onAddPayment={handleAddPayment}
             onDeletePayment={handleDeletePayment}
             onViewReceipt={handleViewReceipt}
+            onUpdateStudent={handleUpdateStudent}
           />
         )}
 

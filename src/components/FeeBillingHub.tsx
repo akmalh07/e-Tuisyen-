@@ -33,6 +33,7 @@ interface FeeBillingHubProps {
   onAddPayment: (payment: Omit<PaymentRecord, 'id'>) => void;
   onDeletePayment?: (paymentId: string) => void;
   onViewReceipt: (payment: PaymentRecord, student: Student) => void;
+  onUpdateStudent?: (student: Student) => void;
 }
 
 export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
@@ -43,11 +44,13 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
   onUpdatePayment,
   onAddPayment,
   onDeletePayment,
-  onViewReceipt
+  onViewReceipt,
+  onUpdateStudent
 }) => {
   const todayMonth = new Date().toISOString().substring(0, 7);
   const availableMonths = React.useMemo(() => {
     const monthsSet = new Set(payments.map(p => p.month));
+    monthsSet.add('2026-11');
     monthsSet.add(todayMonth);
     return Array.from(monthsSet).sort().reverse();
   }, [payments, todayMonth]);
@@ -55,6 +58,7 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<string>(() => availableMonths[0] || todayMonth);
   const [statusFilter, setStatusFilter] = useState<PaymentStatus | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [generationFeedback, setGenerationFeedback] = useState<string | null>(null);
   
   // Payment recording modal state
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
@@ -102,10 +106,12 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
       return true;
     });
 
+    let seqOffset = 0;
     eligibleStudents.forEach(student => {
       const exists = payments.some(p => p.studentId === student.id && p.month === selectedMonth);
       if (!exists) {
-        const nextReceiptNum = `${settings.receiptPrefix}-${String(payments.length + generatedCount + 1).padStart(4, '0')}`;
+        seqOffset++;
+        const nextReceiptNum = `${settings.receiptPrefix}-${String(payments.length + seqOffset).padStart(4, '0')}`;
         onAddPayment({
           receiptNumber: nextReceiptNum,
           studentId: student.id,
@@ -124,16 +130,17 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
     if (generatedCount > 0) {
       let msg = `Berjaya menjana ${generatedCount} invois yuran bagi bulan ${formatMonthNameMalay(selectedMonth)}.`;
       if (skippedBeforeRegCount > 0) {
-        msg += ` (${skippedBeforeRegCount} pelajar dikecualikan kerana mendaftar pada bulan selepas ini).`;
+        msg += ` (${skippedBeforeRegCount} pelajar lain mempunyai tarikh masuk selepas bulan ini).`;
       }
-      alert(msg);
+      setGenerationFeedback(msg);
     } else {
       let msg = `Semua pelajar yang layak telah mempunyai rekod yuran bagi bulan ${formatMonthNameMalay(selectedMonth)}.`;
       if (skippedBeforeRegCount > 0) {
-        msg += `\nNota: ${skippedBeforeRegCount} pelajar belum dikenakan yuran kerana tarikh mula pendaftaran mereka adalah pada bulan selepas ini (contoh: November).`;
+        msg += ` Nota: ${skippedBeforeRegCount} pelajar lain direkodkan mula mendaftar pada bulan selepas ${formatMonthNameMalay(selectedMonth)}.`;
       }
-      alert(msg);
+      setGenerationFeedback(msg);
     }
+    setTimeout(() => setGenerationFeedback(null), 6000);
   };
 
   const handleOpenPayModal = (payment: PaymentRecord, student: Student) => {
@@ -230,6 +237,59 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
     }
   };
 
+  // Detect active students registered on or before selectedMonth who don't have an invoice for selectedMonth yet
+  const missingEligibleStudents = students.filter(student => {
+    if (student.monthlyFee <= 0 || student.status !== 'active') return false;
+    const regMonth = student.registrationDate && student.registrationDate.length >= 7
+      ? student.registrationDate.substring(0, 7)
+      : '2026-01';
+    if (selectedMonth < regMonth) return false;
+    if (student.exitDate && student.exitDate.length >= 7) {
+      const exitMonth = student.exitDate.substring(0, 7);
+      if (selectedMonth > exitMonth) return false;
+    }
+    return !monthPayments.some(p => p.studentId === student.id);
+  });
+
+  // Detect active students registered AFTER selectedMonth (e.g. registered with Dec default date while viewing Nov)
+  const postRegActiveStudents = students.filter(student => {
+    if (student.monthlyFee <= 0 || student.status !== 'active') return false;
+    const regMonth = student.registrationDate && student.registrationDate.length >= 7
+      ? student.registrationDate.substring(0, 7)
+      : todayMonth;
+    if (selectedMonth >= regMonth) return false;
+    return !monthPayments.some(p => p.studentId === student.id);
+  });
+
+  const handleIncludePostRegStudentsForMonth = () => {
+    if (!onUpdateStudent || postRegActiveStudents.length === 0) return;
+    let seqOffset = 0;
+    postRegActiveStudents.forEach(student => {
+      const newRegDate = `${selectedMonth}-01`;
+      onUpdateStudent({
+        ...student,
+        registrationDate: newRegDate
+      });
+      seqOffset++;
+      const nextReceiptNum = `${settings.receiptPrefix}-${String(payments.length + seqOffset).padStart(4, '0')}`;
+      onAddPayment({
+        receiptNumber: nextReceiptNum,
+        studentId: student.id,
+        month: selectedMonth,
+        amountDue: student.monthlyFee,
+        amountPaid: 0,
+        paymentMethod: 'DuitNow / Bank Transfer',
+        status: 'unpaid',
+        receivedBy: settings.principalName,
+        notes: `Invois yuran bulanan (${formatMonthNameMalay(selectedMonth)})`
+      });
+    });
+    setGenerationFeedback(
+      `${postRegActiveStudents.length} pelajar berjaya dikemas kini tarikh masuk ke ${formatMonthNameMalay(selectedMonth)} dan bil yuran mereka telah dijana.`
+    );
+    setTimeout(() => setGenerationFeedback(null), 6000);
+  };
+
   // Calculate monthly metrics
   const totalDueMonth = monthPayments.reduce((sum, p) => sum + p.amountDue, 0);
   const totalCollectedMonth = monthPayments.reduce((sum, p) => sum + p.amountPaid, 0);
@@ -261,6 +321,72 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
         </button>
       </div>
 
+      {/* Inline Feedback Message */}
+      {generationFeedback && (
+        <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Info className="w-4 h-4 text-blue-600 shrink-0" />
+            <span className="font-medium">{generationFeedback}</span>
+          </div>
+          <button
+            onClick={() => setGenerationFeedback(null)}
+            className="text-blue-600 hover:text-blue-800"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Alert Banner: Pelajar Aktif Layak Belum Dijana Bil */}
+      {missingEligibleStudents.length > 0 && (
+        <div className="p-4 bg-blue-50/90 backdrop-blur-md border border-blue-200 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-blue-950 shadow-sm">
+          <div className="flex items-start gap-2.5 text-xs">
+            <Info className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-bold text-sm block">
+                {missingEligibleStudents.length} Pelajar Aktif Belum Mempunyai Bil Bulan {formatMonthNameMalay(selectedMonth)}
+              </strong>
+              <span>
+                Pelajar: <strong>{missingEligibleStudents.map(s => s.name).join(', ')}</strong> layak dicaj bagi bulan {formatMonthNameMalay(selectedMonth)} tetapi belum ada dalam senarai invois.
+              </span>
+            </div>
+          </div>
+          <button
+            onClick={handleGenerateMonthlyBills}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-xl transition-all shrink-0 shadow-sm"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            Jana Bil ({missingEligibleStudents.length} Pelajar)
+          </button>
+        </div>
+      )}
+
+      {/* Alert Banner: Pelajar Aktif Didaftarkan Dengan Tarikh Selepas Bulan Ini */}
+      {postRegActiveStudents.length > 0 && (
+        <div className="p-4 bg-indigo-50/90 backdrop-blur-md border border-indigo-200 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-indigo-950 shadow-sm">
+          <div className="flex items-start gap-2.5 text-xs">
+            <Calendar className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-bold text-sm block">
+                {postRegActiveStudents.length} Pelajar Aktif Lain Tidak Dipaparkan Pada {formatMonthNameMalay(selectedMonth)}
+              </strong>
+              <span>
+                <strong>{postRegActiveStudents.map(s => s.name).join(', ')}</strong> mempunyai Tarikh Masuk selepas {formatMonthNameMalay(selectedMonth)} (contoh: {postRegActiveStudents[0].registrationDate}). Jika mereka sepatutnya mula belajar & membayar yuran pada {formatMonthNameMalay(selectedMonth)}, klik butang di sebelah.
+              </span>
+            </div>
+          </div>
+          {onUpdateStudent && (
+            <button
+              onClick={handleIncludePostRegStudentsForMonth}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-xl transition-all shrink-0 shadow-sm"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              Sertakan Ke {formatMonthNameMalay(selectedMonth)} ({postRegActiveStudents.length})
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Alert Banner: Invois Pra-Pendaftaran Dikesan (jika wujud) */}
       {invalidPreRegPayments.length > 0 && (
         <div className="p-4 bg-amber-500/10 backdrop-blur-md border border-amber-300/60 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-amber-900 shadow-sm">
@@ -269,7 +395,7 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
             <div>
               <strong className="font-bold text-sm block">Penyelarasan Invois Pra-Pendaftaran Diperlukan</strong>
               <span>
-                Terdapat <strong>{invalidPreRegPayments.length} invois</strong> pada bulan {formatMonthNameMalay(selectedMonth)} bagi pelajar yang mendaftar pada bulan selepas ini (contoh: November). Mengikut peraturan tuisyen, yuran pelajar hanya bermula pada bulan pendaftarannya.
+                Terdapat <strong>{invalidPreRegPayments.length} invois</strong> pada bulan {formatMonthNameMalay(selectedMonth)} bagi pelajar yang mendaftar pada bulan selepas ini (contoh: Disember). Mengikut peraturan tuisyen, yuran pelajar hanya bermula pada bulan pendaftarannya.
               </span>
             </div>
           </div>
