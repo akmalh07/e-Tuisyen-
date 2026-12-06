@@ -46,9 +46,9 @@ export const AttendanceTracker: React.FC<AttendanceTrackerProps> = ({
 
   const selectedClass = classes.find(c => c.id === selectedClassId) || classes[0];
 
-  // Get enrolled students for this class
+  // Get enrolled active students for this class (exclude suspended/inactive students on leave)
   const enrolledStudents = students.filter(s => 
-    selectedClass && s.registeredClassIds.includes(selectedClass.id) && s.status !== 'inactive'
+    selectedClass && s.registeredClassIds.includes(selectedClass.id) && s.status === 'active'
   );
 
   // Helper to get attendance record for a student on selected date and class

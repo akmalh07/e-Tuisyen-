@@ -18,6 +18,9 @@ export interface Student {
   registrationDate: string; // YYYY-MM-DD (Tarikh Masuk/Mendaftar)
   exitDate?: string; // YYYY-MM-DD (Tarikh Keluar/Berhenti/Tamat)
   exitReason?: string; // Sebab berhenti/tamat
+  leaveStartMonth?: string; // YYYY-MM (Bulan mula cuti sementara)
+  resumeMonth?: string; // YYYY-MM (Bulan dijangka sambung semula)
+  leaveReason?: string; // Sebab cuti sementara (cth: Cuti sekolah / melancong)
   status: StudentStatus;
   notes?: string;
 }

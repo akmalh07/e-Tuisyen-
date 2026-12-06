@@ -91,13 +91,30 @@ export default function App() {
     saveAppState(appState);
   }, [appState, isFirestoreSynced]);
 
-  // Auto-generate monthly fee bills for active user-registered students once Firestore is synced
+  // Auto-reactivate students whose resumeMonth has arrived, and auto-generate monthly fee bills for active students
   useEffect(() => {
     if (!isFirestoreSynced || appState.students.length === 0) return;
 
     const currentCalendarMonth = new Date().toISOString().substring(0, 7);
 
-    // Target months to ensure active eligible students have invoices:
+    // 1. Auto-reactivate students whose planned resumeMonth (e.g. 2027-01) has arrived
+    const studentsToResume = appState.students.filter(
+      s => s.status === 'suspended' && s.resumeMonth && currentCalendarMonth >= s.resumeMonth
+    );
+    if (studentsToResume.length > 0) {
+      studentsToResume.forEach(async (student) => {
+        await syncStudentToFirestore({
+          ...student,
+          status: 'active',
+          leaveStartMonth: undefined,
+          resumeMonth: undefined,
+          leaveReason: undefined
+        });
+      });
+      return; // Next snapshot will generate their invoice cleanly
+    }
+
+    // 2. Target months to ensure active eligible students have invoices:
     // - Current calendar month (e.g. 2026-12)
     // - Any billing month >= '2026-11' that already has active invoices (e.g. 2026-11)
     const targetMonthsSet = new Set<string>([currentCalendarMonth]);
@@ -189,6 +206,32 @@ export default function App() {
 
   const handleUpdateStudent = async (updatedStudent: Student) => {
     await syncStudentToFirestore(updatedStudent);
+
+    // If student is placed on Cuti Sementara (suspended), cancel any unpaid invoices for the leave month(s)
+    if (updatedStudent.status === 'suspended') {
+      const currentCalendarMonth = new Date().toISOString().substring(0, 7);
+      const leaveStart = updatedStudent.leaveStartMonth || currentCalendarMonth;
+      const resumeMonth = updatedStudent.resumeMonth;
+
+      const unpaidLeaveInvoices = appState.payments.filter(p => {
+        if (p.studentId !== updatedStudent.id) return false;
+        if (p.status !== 'unpaid' || p.amountPaid > 0) return false;
+        if (p.month < leaveStart) return false;
+        if (resumeMonth && p.month >= resumeMonth) return false;
+        return true;
+      });
+
+      if (unpaidLeaveInvoices.length > 0) {
+        for (const inv of unpaidLeaveInvoices) {
+          await removePaymentFromFirestore(inv.id);
+        }
+        showToast(
+          `${updatedStudent.name} ditandakan Cuti Sementara. ${unpaidLeaveInvoices.length} invois belum bayar bulan cuti dibatalkan.`
+        );
+        return;
+      }
+    }
+
     showToast(`Maklumat ${updatedStudent.name} telah dikemaskini.`);
   };
 

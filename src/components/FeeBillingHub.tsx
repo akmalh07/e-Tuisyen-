@@ -79,9 +79,10 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
     let generatedCount = 0;
     let skippedBeforeRegCount = 0;
 
-    // Filter students eligible for this specific month
+    // Filter students eligible for this specific month (exclude inactive and suspended/Cuti Sementara)
     const eligibleStudents = students.filter(student => {
       if (student.monthlyFee <= 0) return false;
+      if (student.status === 'suspended') return false;
       if (student.status === 'inactive' && !student.exitDate) return false;
 
       // Extract month YYYY-MM
@@ -237,6 +238,27 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
     }
   };
 
+  // Detect unpaid invoices in selectedMonth belonging to students currently on Cuti Sementara (suspended)
+  const suspendedUnpaidPayments = monthPayments.filter(payment => {
+    if (payment.status !== 'unpaid' || payment.amountPaid > 0) return false;
+    const student = students.find(s => s.id === payment.studentId);
+    if (!student || student.status !== 'suspended') return false;
+    const leaveStart = student.leaveStartMonth || selectedMonth;
+    const resumeMonth = student.resumeMonth;
+    if (selectedMonth < leaveStart) return false;
+    if (resumeMonth && selectedMonth >= resumeMonth) return false;
+    return true;
+  });
+
+  const handleCleanupSuspendedBills = () => {
+    if (!onDeletePayment || suspendedUnpaidPayments.length === 0) return;
+    suspendedUnpaidPayments.forEach(p => onDeletePayment(p.id));
+    setGenerationFeedback(
+      `${suspendedUnpaidPayments.length} invois belum bayar bagi pelajar Cuti Sementara pada ${formatMonthNameMalay(selectedMonth)} telah dikecualikan dan dipadam.`
+    );
+    setTimeout(() => setGenerationFeedback(null), 6000);
+  };
+
   // Detect active students registered on or before selectedMonth who don't have an invoice for selectedMonth yet
   const missingEligibleStudents = students.filter(student => {
     if (student.monthlyFee <= 0 || student.status !== 'active') return false;
@@ -382,6 +404,32 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
             >
               <PlusCircle className="w-3.5 h-3.5" />
               Sertakan Ke {formatMonthNameMalay(selectedMonth)} ({postRegActiveStudents.length})
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Alert Banner: Invois Pelajar Cuti Sementara */}
+      {suspendedUnpaidPayments.length > 0 && (
+        <div className="p-4 bg-amber-50/90 backdrop-blur-md border border-amber-300 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-amber-950 shadow-sm">
+          <div className="flex items-start gap-2.5 text-xs">
+            <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-bold text-sm block">
+                {suspendedUnpaidPayments.length} Invois Belum Bayar Bagi Pelajar Cuti Sementara
+              </strong>
+              <span>
+                Pelajar berstatus <strong>Cuti Sementara</strong> mempunyai invois tertunggak untuk bulan {formatMonthNameMalay(selectedMonth)}. Pelajar cuti sementara dikecualikan daripada yuran bulan ini.
+              </span>
+            </div>
+          </div>
+          {onDeletePayment && (
+            <button
+              onClick={handleCleanupSuspendedBills}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-xl transition-all shrink-0 shadow-sm"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Kecualikan & Padam Invois ({suspendedUnpaidPayments.length})
             </button>
           )}
         </div>

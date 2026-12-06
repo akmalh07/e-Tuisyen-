@@ -19,7 +19,8 @@ import {
   RotateCcw,
   UserCheck,
   UserX,
-  Info
+  Info,
+  PauseCircle
 } from 'lucide-react';
 import { Student, ClassSession, PaymentRecord, AttendanceRecord, GradeRecord, CenterSettings } from '../types';
 import { formatWhatsAppNumber, formatMonthNameMalay } from '../utils/whatsapp';
@@ -59,6 +60,19 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
   const [quickExitDate, setQuickExitDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [quickExitReason, setQuickExitReason] = useState<string>('Selesai Peperiksaan SPM / Tamat Pengajian');
 
+  // Quick Temporary Leave (Cuti Sementara) Modal state
+  const getDefaultCurrentMonth = () => new Date().toISOString().substring(0, 7);
+  const getDefaultNextMonth = () => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + 1);
+    return d.toISOString().substring(0, 7);
+  };
+  const [quickLeaveStudent, setQuickLeaveStudent] = useState<Student | null>(null);
+  const [quickLeaveStartMonth, setQuickLeaveStartMonth] = useState<string>(getDefaultCurrentMonth);
+  const [quickLeaveResumeMonth, setQuickLeaveResumeMonth] = useState<string>(getDefaultNextMonth);
+  const [quickLeaveReason, setQuickLeaveReason] = useState<string>('Cuti Sekolah / Melancong');
+
   // Form State
   const [formData, setFormData] = useState({
     name: '',
@@ -73,6 +87,9 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
     registrationDate: new Date().toISOString().split('T')[0],
     exitDate: '',
     exitReason: '',
+    leaveStartMonth: getDefaultCurrentMonth(),
+    resumeMonth: getDefaultNextMonth(),
+    leaveReason: 'Cuti Sekolah / Melancong',
     status: 'active' as Student['status'],
     notes: ''
   });
@@ -150,6 +167,9 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
       registrationDate: new Date().toISOString().split('T')[0],
       exitDate: '',
       exitReason: '',
+      leaveStartMonth: getDefaultCurrentMonth(),
+      resumeMonth: getDefaultNextMonth(),
+      leaveReason: 'Cuti Sekolah / Melancong',
       status: 'active',
       notes: ''
     });
@@ -178,6 +198,9 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
       registrationDate: student.registrationDate || new Date().toISOString().split('T')[0],
       exitDate: student.exitDate || '',
       exitReason: student.exitReason || '',
+      leaveStartMonth: student.leaveStartMonth || getDefaultCurrentMonth(),
+      resumeMonth: student.resumeMonth || getDefaultNextMonth(),
+      leaveReason: student.leaveReason || 'Cuti Sekolah / Melancong',
       status: student.status,
       notes: student.notes || ''
     });
@@ -199,8 +222,11 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
       ...formData,
       level: finalLevel,
       registrationDate: formData.registrationDate || new Date().toISOString().split('T')[0],
-      exitDate: formData.exitDate.trim() ? formData.exitDate : undefined,
-      exitReason: formData.exitReason.trim() ? formData.exitReason : undefined
+      exitDate: formData.status === 'inactive' && formData.exitDate.trim() ? formData.exitDate : undefined,
+      exitReason: formData.status === 'inactive' && formData.exitReason.trim() ? formData.exitReason : undefined,
+      leaveStartMonth: formData.status === 'suspended' && formData.leaveStartMonth ? formData.leaveStartMonth : undefined,
+      resumeMonth: formData.status === 'suspended' && formData.resumeMonth ? formData.resumeMonth : undefined,
+      leaveReason: formData.status === 'suspended' && formData.leaveReason ? formData.leaveReason : undefined
     };
 
     if (editingStudent) {
@@ -236,14 +262,40 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
     setQuickExitStudent(null);
   };
 
-  // Quick reactivate an exited student
+  // Quick mark student on Temporary Leave (Cuti Sementara)
+  const handleOpenQuickLeave = (student: Student) => {
+    setQuickLeaveStudent(student);
+    setQuickLeaveStartMonth(getDefaultCurrentMonth());
+    setQuickLeaveResumeMonth(getDefaultNextMonth());
+    setQuickLeaveReason('Cuti Sekolah / Melancong');
+  };
+
+  const handleQuickLeaveSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickLeaveStudent) return;
+
+    onUpdateStudent({
+      ...quickLeaveStudent,
+      status: 'suspended',
+      leaveStartMonth: quickLeaveStartMonth,
+      resumeMonth: quickLeaveResumeMonth,
+      leaveReason: quickLeaveReason
+    });
+
+    setQuickLeaveStudent(null);
+  };
+
+  // Quick reactivate a suspended or exited student
   const handleReactivateStudent = (student: Student) => {
-    if (confirm(`Aktifkan semula pendaftaran ${student.name}? Tarikh keluar akan dibersihkan dan status ditukar ke Aktif.`)) {
+    if (confirm(`Aktifkan semula pendaftaran ${student.name}? Status akan ditukar ke Aktif dan invois yuran bulanan akan disambung semula.`)) {
       onUpdateStudent({
         ...student,
         status: 'active',
         exitDate: undefined,
-        exitReason: undefined
+        exitReason: undefined,
+        leaveStartMonth: undefined,
+        resumeMonth: undefined,
+        leaveReason: undefined
       });
     }
   };
@@ -449,10 +501,17 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
                           </span>
                         )}
                         {student.status === 'suspended' && (
-                          <span className="inline-flex items-center gap-1 text-amber-700 font-medium text-[11px]">
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                            Cuti
-                          </span>
+                          <div className="inline-flex flex-col items-center">
+                            <span className="inline-flex items-center gap-1 text-amber-700 font-medium text-[11px]">
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                              Cuti
+                            </span>
+                            {student.resumeMonth && (
+                              <span className="text-[10px] text-amber-600 font-medium mt-0.5">
+                                Sambung: {formatMonthNameMalay(student.resumeMonth)}
+                              </span>
+                            )}
+                          </div>
                         )}
                         {student.status === 'inactive' && (
                           <span className="inline-flex items-center gap-1 text-rose-700 font-medium text-[11px]">
@@ -465,15 +524,24 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1">
                           
-                          {/* Quick Toggle Keluar / Aktifkan Semula */}
+                          {/* Quick Toggle Cuti Sementara / Keluar / Aktifkan Semula */}
                           {student.status === 'active' ? (
-                            <button
-                              onClick={() => handleOpenQuickExit(student)}
-                              title="Tandakan Pelajar Telah Berhenti / Keluar"
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
-                            >
-                              <UserX className="w-4 h-4" />
-                            </button>
+                            <>
+                              <button
+                                onClick={() => handleOpenQuickLeave(student)}
+                                title="Tandakan Cuti Sementara (Kecuali Yuran Bulan Cuti)"
+                                className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-md transition-colors"
+                              >
+                                <PauseCircle className="w-4 h-4" />
+                              </button>
+                              <button
+                                onClick={() => handleOpenQuickExit(student)}
+                                title="Tandakan Pelajar Telah Berhenti / Keluar"
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
+                              >
+                                <UserX className="w-4 h-4" />
+                              </button>
+                            </>
                           ) : (
                             <button
                               onClick={() => handleReactivateStudent(student)}
@@ -885,12 +953,65 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
 
                     <p className="text-[11px] text-slate-500 mt-1">
                       {formData.status === 'active' && 'Pelajar aktif akan menerima jadual kelas dan invois yuran bulanan.'}
-                      {formData.status === 'suspended' && 'Pelajar cuti sementara ditangguhkan daripada aktiviti dan semakan kehadiran.'}
+                      {formData.status === 'suspended' && 'Pelajar cuti sementara dikecualikan daripada yuran bulanan & semakan kehadiran semasa cuti.'}
                       {formData.status === 'inactive' && 'Pelajar telah keluar tidak akan dikenakan yuran bulanan bagi bulan selepas tarikh keluar.'}
                     </p>
                   </div>
 
                 </div>
+
+                {/* Sekiranya status 'suspended' (Cuti Sementara / Tangguh) */}
+                {formData.status === 'suspended' && (
+                  <div className="bg-amber-50/80 border border-amber-200 p-3.5 rounded-xl space-y-3">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+                      <PauseCircle className="w-4 h-4 text-amber-600" />
+                      Tetapan Cuti Sementara & Pengecualian Yuran
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-slate-700 font-medium mb-1 text-xs">
+                          Bulan Mula Cuti
+                        </label>
+                        <input
+                          type="month"
+                          value={formData.leaveStartMonth}
+                          onChange={(e) => setFormData({ ...formData, leaveStartMonth: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-amber-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-amber-500 font-mono text-xs bg-white text-slate-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-700 font-medium mb-1 text-xs">
+                          Dijangka Sambung Semula
+                        </label>
+                        <input
+                          type="month"
+                          value={formData.resumeMonth}
+                          onChange={(e) => setFormData({ ...formData, resumeMonth: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-amber-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-amber-500 font-mono text-xs bg-white text-slate-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-700 font-medium mb-1 text-xs">
+                          Sebab Cuti
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Cuti Sekolah / Melancong"
+                          value={formData.leaveReason}
+                          onChange={(e) => setFormData({ ...formData, leaveReason: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-amber-300 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-amber-500 text-xs bg-white text-slate-800"
+                        />
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-amber-900 leading-relaxed">
+                      Invois belum bayar bagi bulan cuti akan dibatalkan secara automatik supaya tiada tunggakan. Pelajar akan diaktifkan semula secara automatik apabila tiba bulan sambung semula.
+                    </p>
+                  </div>
+                )}
 
                 {/* Sekiranya status 'inactive' (Telah Keluar/Berhenti) */}
                 {formData.status === 'inactive' && (
@@ -1225,6 +1346,102 @@ export const StudentManager: React.FC<StudentManagerProps> = ({
                   className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-lg shadow-sm"
                 >
                   Sahkan Pelajar Keluar
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Pantas: Tandakan Pelajar Cuti Sementara (Tangguh) */}
+      {quickLeaveStudent && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden">
+            <div className="bg-amber-50 px-6 py-4 border-b border-amber-100 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
+                <PauseCircle className="w-4 h-4 text-amber-600" />
+                <span>Tetapkan Cuti Sementara Pelajar</span>
+              </div>
+              <button
+                onClick={() => setQuickLeaveStudent(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickLeaveSubmit} className="p-6 space-y-4 text-xs">
+              <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <span className="text-[11px] text-slate-500 block">Nama Pelajar:</span>
+                <span className="text-sm font-bold text-slate-900">{quickLeaveStudent.name}</span>
+                <span className="text-slate-600 text-[11px] block mt-0.5">
+                  {quickLeaveStudent.level} · Yuran Bulanan: RM {quickLeaveStudent.monthlyFee.toFixed(2)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-medium mb-1">
+                    Bulan Mula Cuti <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="month"
+                    required
+                    value={quickLeaveStartMonth}
+                    onChange={(e) => setQuickLeaveStartMonth(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-amber-500 font-mono text-xs bg-white text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-medium mb-1">
+                    Dijangka Sambung Semula
+                  </label>
+                  <input
+                    type="month"
+                    value={quickLeaveResumeMonth}
+                    onChange={(e) => setQuickLeaveResumeMonth(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-amber-500 font-mono text-xs bg-white text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">
+                  Sebab Cuti Sementara
+                </label>
+                <select
+                  value={quickLeaveReason}
+                  onChange={(e) => setQuickLeaveReason(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-amber-500 text-xs bg-white text-slate-800"
+                >
+                  <option value="Cuti Sekolah / Melancong">Cuti Sekolah / Melancong</option>
+                  <option value="Urusan Keluarga / Balik Kampung">Urusan Keluarga / Balik Kampung</option>
+                  <option value="Masalah Kesihatan / Rawatan">Masalah Kesihatan / Rawatan</option>
+                  <option value="Lain-lain / Tangguh Sementara">Lain-lain / Tangguh Sementara</option>
+                </select>
+              </div>
+
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-[11px] flex items-start gap-2">
+                <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  Pelajar ini <strong>dikecualikan daripada yuran bulan {formatMonthNameMalay(quickLeaveStartMonth)}</strong> (sebarang invois belum bayar bulan ini akan dibatalkan). Status akan diaktifkan semula secara automatik pada <strong>{quickLeaveResumeMonth ? formatMonthNameMalay(quickLeaveResumeMonth) : 'bila diaktifkan semula'}</strong>.
+                </span>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickLeaveStudent(null)}
+                  className="px-3.5 py-1.5 text-slate-600 hover:bg-slate-100 rounded-lg font-medium"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded-lg shadow-sm"
+                >
+                  Sahkan Cuti Sementara
                 </button>
               </div>
             </form>
