@@ -83,8 +83,24 @@ export const MonthlyRevenueFlowChart: React.FC<MonthlyRevenueFlowChartProps> = (
         return s.registrationDate.substring(0, 7) <= m;
       }).length;
 
-      // Payment calculations for month m (exclude 'exempt' / Cuti Sebulan from payable target)
-      const mPayments = payments.filter(p => p.month === m);
+      // Payment calculations for month m (deduplicated per existing student, exclude 'exempt' / Cuti Sebulan from payable target)
+      const validStudentIds = new Set(students.map(s => s.id));
+      const statusPriority: Record<string, number> = { paid: 0, partial: 1, exempt: 2, unpaid: 3 };
+      const dedupedMap = new Map<string, PaymentRecord>();
+      payments
+        .filter(p => p.month === m && validStudentIds.has(p.studentId))
+        .forEach(p => {
+          const existing = dedupedMap.get(p.studentId);
+          if (!existing) {
+            dedupedMap.set(p.studentId, p);
+            return;
+          }
+          const pDiff = (statusPriority[p.status] ?? 9) - (statusPriority[existing.status] ?? 9);
+          if (pDiff < 0 || (pDiff === 0 && p.amountPaid > existing.amountPaid)) {
+            dedupedMap.set(p.studentId, p);
+          }
+        });
+      const mPayments = Array.from(dedupedMap.values());
       const payablePayments = mPayments.filter(p => p.status !== 'exempt');
       const exemptCount = mPayments.filter(p => p.status === 'exempt').length;
       const target = payablePayments.reduce((sum, p) => sum + p.amountDue, 0);

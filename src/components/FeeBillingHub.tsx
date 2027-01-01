@@ -250,8 +250,66 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
     window.open(url, '_blank');
   };
 
-  // Filter payments by selected month
-  const monthPayments = payments.filter(p => p.month === selectedMonth);
+  // Separate raw records for selectedMonth into clean deduplicated student records vs orphaned/duplicate records
+  const statusPriority: Record<PaymentStatus, number> = {
+    paid: 0,
+    partial: 1,
+    exempt: 2,
+    unpaid: 3
+  };
+
+  const { monthPayments, orphanedMonthPayments, duplicateMonthPayments } = React.useMemo(() => {
+    const raw = payments.filter(p => p.month === selectedMonth);
+    const studentMap = new Map(students.map(s => [s.id, s]));
+    const orphaned: PaymentRecord[] = [];
+    const byStudent = new Map<string, PaymentRecord[]>();
+
+    raw.forEach(p => {
+      if (!studentMap.has(p.studentId)) {
+        orphaned.push(p);
+        return;
+      }
+      const list = byStudent.get(p.studentId) || [];
+      list.push(p);
+      byStudent.set(p.studentId, list);
+    });
+
+    const clean: PaymentRecord[] = [];
+    const duplicates: PaymentRecord[] = [];
+
+    byStudent.forEach(list => {
+      if (list.length === 1) {
+        clean.push(list[0]);
+        return;
+      }
+      // Keep the most settled/relevant record (paid > partial > exempt > unpaid, then highest amountPaid)
+      const sorted = [...list].sort((a, b) => {
+        const pDiff = (statusPriority[a.status] ?? 9) - (statusPriority[b.status] ?? 9);
+        if (pDiff !== 0) return pDiff;
+        if (b.amountPaid !== a.amountPaid) return b.amountPaid - a.amountPaid;
+        return (b.paymentDate || '').localeCompare(a.paymentDate || '');
+      });
+      clean.push(sorted[0]);
+      duplicates.push(...sorted.slice(1));
+    });
+
+    return {
+      monthPayments: clean,
+      orphanedMonthPayments: orphaned,
+      duplicateMonthPayments: duplicates
+    };
+  }, [payments, students, selectedMonth]);
+
+  const staleMonthPayments = [...orphanedMonthPayments, ...duplicateMonthPayments];
+
+  const handleCleanupStaleBills = () => {
+    if (!onDeletePayment || staleMonthPayments.length === 0) return;
+    staleMonthPayments.forEach(p => onDeletePayment(p.id));
+    setGenerationFeedback(
+      `${staleMonthPayments.length} rekod invois pendua / pelajar dipadam bagi ${formatMonthNameMalay(selectedMonth)} telah dibersihkan.`
+    );
+    setTimeout(() => setGenerationFeedback(null), 6000);
+  };
 
   // Filtered by status and search, sorted so Belum Bayar is on top and Cuti is neatly grouped at the bottom
   const statusOrder: Record<PaymentStatus, number> = {
@@ -483,6 +541,38 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
         </div>
       )}
 
+      {/* Alert Banner: Invois Pendua / Pelajar Dipadam Dikesan */}
+      {staleMonthPayments.length > 0 && (
+        <div className="p-4 bg-rose-50/90 backdrop-blur-md border border-rose-200 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-rose-950 shadow-sm">
+          <div className="flex items-start gap-2.5 text-xs">
+            <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-bold text-sm block">
+                {staleMonthPayments.length} Invois Pendua / Tidak Sah Dikesan ({formatMonthNameMalay(selectedMonth)})
+              </strong>
+              <span>
+                {orphanedMonthPayments.length > 0 && (
+                  <span><strong>{orphanedMonthPayments.length}</strong> rekod milik pelajar yang telah dipadam. </span>
+                )}
+                {duplicateMonthPayments.length > 0 && (
+                  <span><strong>{duplicateMonthPayments.length}</strong> invois pendua bagi pelajar yang sama. </span>
+                )}
+                Rekod ini sudah dikecualikan daripada kiraan di bawah.
+              </span>
+            </div>
+          </div>
+          {onDeletePayment && (
+            <button
+              onClick={handleCleanupStaleBills}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-xl transition-all shrink-0 shadow-sm"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Bersihkan & Selaraskan ({staleMonthPayments.length})
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Alert Banner: Invois Pelajar Cuti Sementara */}
       {suspendedUnpaidPayments.length > 0 && (
         <div className="p-4 bg-amber-50/90 backdrop-blur-md border border-amber-300 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-amber-950 shadow-sm">
@@ -564,7 +654,7 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
         {/* Total Outstanding */}
         <div className="glass-card p-4 rounded-2xl border border-white/80 shadow-md">
           <span className="text-[11px] font-semibold text-rose-700 uppercase tracking-wider block">
-            Baki Yuran Tertunggak
+            Baki Tertunggak ({formatMonthNameMalay(selectedMonth)})
           </span>
           <div className="text-xl font-mono font-bold text-rose-700 mt-1">
             RM {totalOutstandingMonth.toFixed(2)}
@@ -714,6 +804,10 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
             Cuti / Dikecualikan
             <span className="font-mono opacity-85">({exemptCount})</span>
           </button>
+
+          <span className="ml-auto text-[11px] text-slate-500 font-medium hidden sm:inline">
+            Bulan aktif: <strong className="text-slate-800">{formatMonthNameMalay(selectedMonth)}</strong>
+          </span>
         </div>
       </div>
 

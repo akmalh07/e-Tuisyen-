@@ -76,8 +76,24 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
   const currentMonth = availableMonths.includes(selectedMonth) ? selectedMonth : todayMonth;
 
-  // Month payment statistics (exclude 'exempt' / Cuti Sebulan from payable target & arrears)
-  const currentMonthAllPayments = payments.filter(p => p.month === currentMonth);
+  // Month payment statistics (deduplicated per student, exclude orphaned & 'exempt' / Cuti Sebulan from payable target & arrears)
+  const studentIdSet = new Set(students.map(s => s.id));
+  const statusPriority: Record<string, number> = { paid: 0, partial: 1, exempt: 2, unpaid: 3 };
+  const dedupedMonthMap = new Map<string, PaymentRecord>();
+  payments
+    .filter(p => p.month === currentMonth && studentIdSet.has(p.studentId))
+    .forEach(p => {
+      const existing = dedupedMonthMap.get(p.studentId);
+      if (!existing) {
+        dedupedMonthMap.set(p.studentId, p);
+        return;
+      }
+      const pDiff = (statusPriority[p.status] ?? 9) - (statusPriority[existing.status] ?? 9);
+      if (pDiff < 0 || (pDiff === 0 && p.amountPaid > existing.amountPaid)) {
+        dedupedMonthMap.set(p.studentId, p);
+      }
+    });
+  const currentMonthAllPayments = Array.from(dedupedMonthMap.values());
   const currentMonthExemptCount = currentMonthAllPayments.filter(p => p.status === 'exempt').length;
   const currentMonthPayments = currentMonthAllPayments.filter(
     p => activeStudentIds.has(p.studentId) && p.status !== 'exempt'
