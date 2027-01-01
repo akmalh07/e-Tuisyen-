@@ -1,7 +1,7 @@
 export type StudentStatus = 'active' | 'suspended' | 'inactive';
 export type DayOfWeek = 'Isnin' | 'Selasa' | 'Rabu' | 'Khamis' | 'Jumaat' | 'Sabtu' | 'Ahad';
 export type AttendanceStatus = 'present' | 'absent' | 'excused';
-export type PaymentStatus = 'paid' | 'partial' | 'unpaid';
+export type PaymentStatus = 'paid' | 'partial' | 'unpaid' | 'exempt';
 export type PaymentMethod = 'DuitNow / Bank Transfer' | 'Tunai' | 'Kad / Online Banking';
 
 export interface Student {

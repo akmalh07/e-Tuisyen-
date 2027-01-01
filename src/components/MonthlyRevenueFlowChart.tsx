@@ -83,14 +83,16 @@ export const MonthlyRevenueFlowChart: React.FC<MonthlyRevenueFlowChartProps> = (
         return s.registrationDate.substring(0, 7) <= m;
       }).length;
 
-      // Payment calculations for month m
+      // Payment calculations for month m (exclude 'exempt' / Cuti Sebulan from payable target)
       const mPayments = payments.filter(p => p.month === m);
-      const target = mPayments.reduce((sum, p) => sum + p.amountDue, 0);
-      const collected = mPayments.reduce((sum, p) => sum + p.amountPaid, 0);
+      const payablePayments = mPayments.filter(p => p.status !== 'exempt');
+      const exemptCount = mPayments.filter(p => p.status === 'exempt').length;
+      const target = payablePayments.reduce((sum, p) => sum + p.amountDue, 0);
+      const collected = payablePayments.reduce((sum, p) => sum + p.amountPaid, 0);
       const outstanding = Math.max(0, target - collected);
       const rate = target > 0 ? Math.round((collected / target) * 100) : 0;
-      const paidStudentsCount = mPayments.filter(p => p.status === 'paid').length;
-      const totalInvoices = mPayments.length;
+      const paidStudentsCount = payablePayments.filter(p => p.status === 'paid').length;
+      const totalInvoices = payablePayments.length;
 
       // Malay month formatting (e.g. "Jan 2026")
       const fullName = formatMonthNameMalay(m);
@@ -111,6 +113,7 @@ export const MonthlyRevenueFlowChart: React.FC<MonthlyRevenueFlowChartProps> = (
         KadarKutipan: rate,
         paidStudentsCount,
         totalInvoices,
+        exemptCount,
         index: idx
       };
     });
@@ -216,10 +219,14 @@ export const MonthlyRevenueFlowChart: React.FC<MonthlyRevenueFlowChartProps> = (
             )}
           </div>
 
-          <div className="text-[10px] text-slate-400 pt-1 flex items-center justify-between font-sans">
+          <div className="text-[10px] text-slate-400 pt-1 flex items-center justify-between font-sans gap-2">
             <span>Kadar Lunas Yuran:</span>
             <span className="text-slate-200 font-bold font-mono">
-              {data.Sasaran > 0 ? `${data.KadarKutipan}% (${data.paidStudentsCount}/${data.totalInvoices} lunas)` : 'Tiada Invois'}
+              {data.Sasaran > 0
+                ? `${data.KadarKutipan}% (${data.paidStudentsCount}/${data.totalInvoices} lunas${data.exemptCount > 0 ? ` · ${data.exemptCount} cuti` : ''})`
+                : data.exemptCount > 0
+                  ? `${data.exemptCount} cuti`
+                  : 'Tiada Invois'}
             </span>
           </div>
         </div>

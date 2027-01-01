@@ -76,16 +76,18 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
   const currentMonth = availableMonths.includes(selectedMonth) ? selectedMonth : todayMonth;
 
-  // Month payment statistics strictly for active registered students
-  const currentMonthPayments = payments.filter(
-    p => activeStudentIds.has(p.studentId) && p.month === currentMonth
+  // Month payment statistics (exclude 'exempt' / Cuti Sebulan from payable target & arrears)
+  const currentMonthAllPayments = payments.filter(p => p.month === currentMonth);
+  const currentMonthExemptCount = currentMonthAllPayments.filter(p => p.status === 'exempt').length;
+  const currentMonthPayments = currentMonthAllPayments.filter(
+    p => activeStudentIds.has(p.studentId) && p.status !== 'exempt'
   );
   const totalDue = currentMonthPayments.reduce((sum, p) => sum + p.amountDue, 0);
   const totalCollected = currentMonthPayments.reduce((sum, p) => sum + p.amountPaid, 0);
   const totalUnpaid = Math.max(0, totalDue - totalCollected);
   const collectionPercent = totalDue > 0 ? Math.round((totalCollected / totalDue) * 100) : 0;
 
-  // Outstanding payment list for quick WhatsApp reminder
+  // Outstanding payment list for quick WhatsApp reminder (never include exempt students)
   const outstandingPayments = currentMonthPayments
     .filter(p => p.status === 'unpaid' || p.status === 'partial')
     .slice(0, 5);
@@ -239,13 +241,16 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           <div className="text-2xl font-mono font-bold text-rose-700 mt-2">
             RM {totalUnpaid.toFixed(2)}
           </div>
-          <div className="text-[11px] text-rose-600 mt-2 flex items-center justify-between">
-            <span>{currentMonthPayments.filter(p => p.status === 'unpaid').length} invois belum bayar</span>
+          <div className="text-[11px] text-rose-600 mt-2 flex items-center justify-between gap-2">
+            <span>
+              {currentMonthPayments.filter(p => p.status === 'unpaid').length} belum bayar
+              {currentMonthExemptCount > 0 ? ` · ${currentMonthExemptCount} cuti` : ''}
+            </span>
             <button 
               onClick={() => setActiveTab('fees')}
-              className="text-rose-700 hover:underline font-medium"
+              className="text-rose-700 hover:underline font-medium shrink-0"
             >
-              Peringatan &rarr;
+              Semak &rarr;
             </button>
           </div>
         </div>

@@ -233,9 +233,25 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           {/* Stamp, Signature & Footnote */}
           <div className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-end gap-6 text-xs">
             <div className="space-y-2 text-slate-500 max-w-sm">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-md font-semibold text-[11px]">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                STATUS: {payment.status === 'paid' ? 'BAYARAN LUNAS' : payment.status === 'partial' ? 'BAYARAN SEPARA' : 'BELUM BAYAR'}
+              <div className={`inline-flex items-center gap-1.5 px-3 py-1 border rounded-md font-semibold text-[11px] ${
+                payment.status === 'paid'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : payment.status === 'exempt'
+                    ? 'bg-sky-50 border-sky-200 text-sky-800'
+                    : payment.status === 'partial'
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}>
+                <CheckCircle2 className={`w-3.5 h-3.5 ${
+                  payment.status === 'paid'
+                    ? 'text-emerald-600'
+                    : payment.status === 'exempt'
+                      ? 'text-sky-600'
+                      : payment.status === 'partial'
+                        ? 'text-amber-600'
+                        : 'text-rose-600'
+                }`} />
+                STATUS: {payment.status === 'paid' ? 'BAYARAN LUNAS' : payment.status === 'exempt' ? 'CUTI / DIKECUALIKAN YURAN' : payment.status === 'partial' ? 'BAYARAN SEPARA' : 'BELUM BAYAR'}
               </div>
               <p className="text-[11px] leading-relaxed">
                 * Resit ini dijana oleh Sistem Pengurusan e-Tuisyen Pintar dan diakui sah tanpa tandatangan fizikal. Simpan slip ini sebagai rujukan bayaran rasmi anda.

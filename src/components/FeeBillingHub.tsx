@@ -19,7 +19,8 @@ import {
   RotateCcw,
   Trash2,
   Info,
-  ShieldAlert
+  ShieldAlert,
+  CalendarOff
 } from 'lucide-react';
 import { PaymentRecord, Student, ClassSession, CenterSettings, PaymentStatus, PaymentMethod } from '../types';
 import { formatMonthNameMalay, generateFeeReminderWhatsAppUrl } from '../utils/whatsapp';
@@ -51,6 +52,7 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
   const availableMonths = React.useMemo(() => {
     const monthsSet = new Set(payments.map(p => p.month));
     monthsSet.add('2026-11');
+    monthsSet.add('2026-12');
     monthsSet.add(todayMonth);
     return Array.from(monthsSet).sort().reverse();
   }, [payments, todayMonth]);
@@ -64,6 +66,10 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
   const [activePaymentRecord, setActivePaymentRecord] = useState<PaymentRecord | null>(null);
   const [activeStudent, setActiveStudent] = useState<Student | null>(null);
+
+  // Quick "Tanda Cuti Sebulan" modal state
+  const [leaveTarget, setLeaveTarget] = useState<{ payment: PaymentRecord; student: Student } | null>(null);
+  const [leaveReasonInput, setLeaveReasonInput] = useState<string>('Cuti sekolah / melancong');
 
   // Form state inside modal
   const [amountPaidInput, setAmountPaidInput] = useState<number>(0);
@@ -198,6 +204,47 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
     }
   };
 
+  const handleOpenLeaveModal = (payment: PaymentRecord, student: Student) => {
+    setLeaveTarget({ payment, student });
+    const existingNote = payment.notes && !payment.notes.startsWith('Invois yuran') ? payment.notes : '';
+    setLeaveReasonInput(existingNote || 'Cuti sekolah / melancong');
+  };
+
+  const handleConfirmMarkLeave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveTarget) return;
+    const { payment, student } = leaveTarget;
+    const cleanReason = leaveReasonInput.trim() || `Cuti sebulan (${formatMonthNameMalay(payment.month)})`;
+    onUpdatePayment({
+      ...payment,
+      amountDue: 0,
+      amountPaid: 0,
+      status: 'exempt',
+      paymentDate: undefined,
+      referenceNo: undefined,
+      notes: cleanReason
+    });
+    setGenerationFeedback(
+      `${student.name} ditandakan sebagai Cuti / Dikecualikan bagi ${formatMonthNameMalay(payment.month)}.`
+    );
+    setTimeout(() => setGenerationFeedback(null), 5000);
+    setLeaveTarget(null);
+  };
+
+  const handleRestoreFromLeave = (payment: PaymentRecord, student: Student) => {
+    onUpdatePayment({
+      ...payment,
+      amountDue: student.monthlyFee,
+      amountPaid: 0,
+      status: 'unpaid',
+      notes: `Invois diaktifkan semula (${formatMonthNameMalay(payment.month)})`
+    });
+    setGenerationFeedback(
+      `Invois ${student.name} bagi ${formatMonthNameMalay(payment.month)} diaktifkan semula sebagai Belum Bayar (RM ${student.monthlyFee.toFixed(2)}).`
+    );
+    setTimeout(() => setGenerationFeedback(null), 5000);
+  };
+
   const handleSendWhatsAppReminder = (payment: PaymentRecord, student: Student) => {
     const url = generateFeeReminderWhatsAppUrl(student, payment, settings);
     window.open(url, '_blank');
@@ -206,20 +253,36 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
   // Filter payments by selected month
   const monthPayments = payments.filter(p => p.month === selectedMonth);
 
-  // Filtered by status and search
-  const filteredPayments = monthPayments.filter(payment => {
-    const student = students.find(s => s.id === payment.studentId);
-    if (!student) return false;
+  // Filtered by status and search, sorted so Belum Bayar is on top and Cuti is neatly grouped at the bottom
+  const statusOrder: Record<PaymentStatus, number> = {
+    unpaid: 0,
+    partial: 1,
+    paid: 2,
+    exempt: 3
+  };
 
-    const matchesSearch = 
-      student.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      payment.receiptNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      student.parentName.toLowerCase().includes(searchQuery.toLowerCase());
+  const filteredPayments = monthPayments
+    .filter(payment => {
+      const student = students.find(s => s.id === payment.studentId);
+      if (!student) return false;
 
-    const matchesStatus = statusFilter === 'all' || payment.status === statusFilter;
+      const matchesSearch = 
+        student.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        payment.receiptNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        student.parentName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (payment.notes || '').toLowerCase().includes(searchQuery.toLowerCase());
 
-    return matchesSearch && matchesStatus;
-  });
+      const matchesStatus = statusFilter === 'all' || payment.status === statusFilter;
+
+      return matchesSearch && matchesStatus;
+    })
+    .sort((a, b) => {
+      const orderDiff = (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9);
+      if (orderDiff !== 0) return orderDiff;
+      const studentA = students.find(s => s.id === a.studentId)?.name || '';
+      const studentB = students.find(s => s.id === b.studentId)?.name || '';
+      return studentA.localeCompare(studentB, 'ms');
+    });
 
   // Detect any payments mistakenly generated for a student before their registration month
   const invalidPreRegPayments = monthPayments.filter(payment => {
@@ -251,10 +314,19 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
   });
 
   const handleCleanupSuspendedBills = () => {
-    if (!onDeletePayment || suspendedUnpaidPayments.length === 0) return;
-    suspendedUnpaidPayments.forEach(p => onDeletePayment(p.id));
+    if (suspendedUnpaidPayments.length === 0) return;
+    suspendedUnpaidPayments.forEach(p => {
+      const student = students.find(s => s.id === p.studentId);
+      onUpdatePayment({
+        ...p,
+        amountDue: 0,
+        amountPaid: 0,
+        status: 'exempt',
+        notes: student?.leaveReason || `Cuti sementara (${formatMonthNameMalay(selectedMonth)})`
+      });
+    });
     setGenerationFeedback(
-      `${suspendedUnpaidPayments.length} invois belum bayar bagi pelajar Cuti Sementara pada ${formatMonthNameMalay(selectedMonth)} telah dikecualikan dan dipadam.`
+      `${suspendedUnpaidPayments.length} rekod yuran pelajar Cuti Sementara pada ${formatMonthNameMalay(selectedMonth)} telah ditukar kepada status Cuti / Dikecualikan.`
     );
     setTimeout(() => setGenerationFeedback(null), 6000);
   };
@@ -312,13 +384,15 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
     setTimeout(() => setGenerationFeedback(null), 6000);
   };
 
-  // Calculate monthly metrics
-  const totalDueMonth = monthPayments.reduce((sum, p) => sum + p.amountDue, 0);
-  const totalCollectedMonth = monthPayments.reduce((sum, p) => sum + p.amountPaid, 0);
+  // Calculate monthly metrics (exclude 'exempt' / Cuti Sebulan from payable target & arrears)
+  const payableMonthPayments = monthPayments.filter(p => p.status !== 'exempt');
+  const totalDueMonth = payableMonthPayments.reduce((sum, p) => sum + p.amountDue, 0);
+  const totalCollectedMonth = payableMonthPayments.reduce((sum, p) => sum + p.amountPaid, 0);
   const totalOutstandingMonth = Math.max(0, totalDueMonth - totalCollectedMonth);
   const paidCount = monthPayments.filter(p => p.status === 'paid').length;
   const unpaidCount = monthPayments.filter(p => p.status === 'unpaid').length;
   const partialCount = monthPayments.filter(p => p.status === 'partial').length;
+  const exemptCount = monthPayments.filter(p => p.status === 'exempt').length;
 
   return (
     <div className="space-y-6">
@@ -423,15 +497,13 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
               </span>
             </div>
           </div>
-          {onDeletePayment && (
-            <button
-              onClick={handleCleanupSuspendedBills}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-xl transition-all shrink-0 shadow-sm"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Kecualikan & Padam Invois ({suspendedUnpaidPayments.length})
-            </button>
-          )}
+          <button
+            onClick={handleCleanupSuspendedBills}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-xl transition-all shrink-0 shadow-sm"
+          >
+            <CalendarOff className="w-3.5 h-3.5" />
+            Tanda Cuti / Dikecualikan ({suspendedUnpaidPayments.length})
+          </button>
         </div>
       )}
 
@@ -471,7 +543,8 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
             RM {totalDueMonth.toFixed(2)}
           </div>
           <span className="text-[11px] text-slate-400 mt-1 block">
-            Daripada {monthPayments.length} invois berdaftar
+            Daripada {payableMonthPayments.length} pelajar aktif
+            {exemptCount > 0 ? ` · ${exemptCount} cuti` : ''}
           </span>
         </div>
 
@@ -496,8 +569,11 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
           <div className="text-xl font-mono font-bold text-rose-700 mt-1">
             RM {totalOutstandingMonth.toFixed(2)}
           </div>
-          <span className="text-[11px] text-rose-600 mt-1 block font-medium">
-            {unpaidCount + partialCount} invois belum selesai
+          <span className="text-[11px] mt-1 block font-medium">
+            <span className="text-rose-600">{unpaidCount + partialCount} belum bayar</span>
+            {exemptCount > 0 && (
+              <span className="text-sky-700"> · {exemptCount} cuti (dikecualikan)</span>
+            )}
           </span>
         </div>
 
@@ -520,50 +596,125 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
       </div>
 
       {/* Filter and Month Picker Bar */}
-      <div className="glass-card p-4 rounded-2xl border border-white/80 shadow-md flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-        
-        {/* Month Selector */}
-        <div className="flex items-center gap-2">
-          <Calendar className="w-4 h-4 text-slate-500" />
-          <label className="text-xs font-semibold text-slate-700">Pilih Bulan:</label>
-          <select
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="text-xs border border-white/80 rounded-xl px-3 py-1.5 bg-white/70 backdrop-blur-md text-slate-800 font-medium focus:ring-2 focus:ring-blue-600/40 focus:outline-hidden"
-          >
-            {availableMonths.map(m => (
-              <option key={m} value={m}>
-                {formatMonthNameMalay(m)}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Search & Status Filter */}
-        <div className="flex items-center gap-2 flex-1 md:max-w-md">
-          <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Cari nama pelajar, resit, atau penjaga..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-3 py-1.5 text-xs border border-white/80 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-600/40 bg-white/60 backdrop-blur-md"
-            />
+      <div className="glass-card p-4 rounded-2xl border border-white/80 shadow-md space-y-3">
+        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+          {/* Month Selector */}
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-slate-500" />
+            <label className="text-xs font-semibold text-slate-700">Pilih Bulan:</label>
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="text-xs border border-white/80 rounded-xl px-3 py-1.5 bg-white/70 backdrop-blur-md text-slate-800 font-medium focus:ring-2 focus:ring-blue-600/40 focus:outline-hidden"
+            >
+              {availableMonths.map(m => (
+                <option key={m} value={m}>
+                  {formatMonthNameMalay(m)}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as PaymentStatus | 'all')}
-            className="text-xs border border-white/80 rounded-xl px-2.5 py-1.5 bg-white/70 backdrop-blur-md text-slate-700 focus:ring-2 focus:ring-blue-600/40 focus:outline-hidden"
-          >
-            <option value="all">Semua Status</option>
-            <option value="paid">Lunas Sahaja</option>
-            <option value="unpaid">Belum Bayar</option>
-            <option value="partial">Separa Sahaja</option>
-          </select>
+          {/* Search & Status Filter */}
+          <div className="flex items-center gap-2 flex-1 md:max-w-md">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Cari nama pelajar, resit, atau catatan cuti..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-white/80 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-600/40 bg-white/60 backdrop-blur-md"
+              />
+            </div>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as PaymentStatus | 'all')}
+              className="text-xs border border-white/80 rounded-xl px-2.5 py-1.5 bg-white/70 backdrop-blur-md text-slate-700 focus:ring-2 focus:ring-blue-600/40 focus:outline-hidden"
+            >
+              <option value="all">Semua Status</option>
+              <option value="unpaid">Belum Bayar</option>
+              <option value="partial">Separa Sahaja</option>
+              <option value="paid">Lunas Sahaja</option>
+              <option value="exempt">Cuti / Dikecualikan</option>
+            </select>
+          </div>
         </div>
 
+        {/* Status Quick Tabs (Easy separation between Belum Bayar vs Lunas vs Cuti) */}
+        <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-200/60">
+          <button
+            type="button"
+            onClick={() => setStatusFilter('all')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+              statusFilter === 'all'
+                ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                : 'bg-white/70 text-slate-700 border-slate-200 hover:bg-white'
+            }`}
+          >
+            Semua
+            <span className="font-mono opacity-80">({monthPayments.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('unpaid')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+              statusFilter === 'unpaid'
+                ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                : 'bg-rose-50/80 text-rose-700 border-rose-200 hover:bg-rose-100'
+            }`}
+          >
+            <AlertTriangle className="w-3 h-3" />
+            Belum Bayar
+            <span className="font-mono opacity-85">({unpaidCount})</span>
+          </button>
+
+          {partialCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('partial')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+                statusFilter === 'partial'
+                  ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                  : 'bg-amber-50/80 text-amber-800 border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              <Clock className="w-3 h-3" />
+              Separa
+              <span className="font-mono opacity-85">({partialCount})</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('paid')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+              statusFilter === 'paid'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                : 'bg-emerald-50/80 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+            }`}
+          >
+            <CheckCircle className="w-3 h-3" />
+            Lunas
+            <span className="font-mono opacity-85">({paidCount})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('exempt')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+              statusFilter === 'exempt'
+                ? 'bg-sky-700 text-white border-sky-700 shadow-xs'
+                : 'bg-sky-50/90 text-sky-800 border-sky-200 hover:bg-sky-100'
+            }`}
+          >
+            <CalendarOff className="w-3 h-3" />
+            Cuti / Dikecualikan
+            <span className="font-mono opacity-85">({exemptCount})</span>
+          </button>
+        </div>
       </div>
 
       {/* Payment Records Table */}
@@ -590,6 +741,7 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
 
                   const balance = Math.max(0, payment.amountDue - payment.amountPaid);
                   const isFullyPaid = payment.status === 'paid';
+                  const isExempt = payment.status === 'exempt';
                   const regMonth = student.registrationDate && student.registrationDate.length >= 7 
                     ? student.registrationDate.substring(0, 7) 
                     : '2026-01';
@@ -598,22 +750,32 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
                   return (
                     <tr 
                       key={payment.id} 
-                      className={`hover:bg-slate-50/50 transition-colors ${
-                        isPreRegBill ? 'bg-amber-50/30' : ''
+                      className={`transition-colors ${
+                        isExempt
+                          ? 'bg-sky-50/45 hover:bg-sky-50/80'
+                          : isPreRegBill
+                            ? 'bg-amber-50/30 hover:bg-amber-50/50'
+                            : 'hover:bg-slate-50/50'
                       }`}
                     >
-                      <td className="py-3.5 px-4 font-mono font-medium text-slate-800">
+                      <td className={`py-3.5 px-4 font-mono font-medium ${isExempt ? 'text-sky-700/80' : 'text-slate-800'}`}>
                         {payment.receiptNumber}
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <div className="font-semibold text-slate-900 text-sm">
+                        <div className={`font-semibold text-sm ${isExempt ? 'text-slate-600' : 'text-slate-900'}`}>
                           {student.name}
                         </div>
                         <div className="text-slate-500 text-[11px] mt-0.5">
                           {student.parentName} · {student.parentPhone}
                         </div>
-                        {isPreRegBill && (
+                        {isExempt && payment.notes && (
+                          <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-sky-100/80 text-sky-900 text-[10px] font-medium border border-sky-200/80">
+                            <CalendarOff className="w-3 h-3 text-sky-700 shrink-0" />
+                            {payment.notes}
+                          </span>
+                        )}
+                        {isPreRegBill && !isExempt && (
                           <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-semibold border border-amber-300">
                             <AlertTriangle className="w-3 h-3 text-amber-700 shrink-0" />
                             Daftar {formatMonthNameMalay(regMonth)} (Yuran sepatutnya mula {formatMonthNameMalay(regMonth)})
@@ -622,43 +784,66 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4">
-                        <div className="text-slate-800 font-medium">{student.level}</div>
+                        <div className={`font-medium ${isExempt ? 'text-slate-600' : 'text-slate-800'}`}>{student.level}</div>
                         <div className="text-slate-500 text-[11px]">
                           {student.registeredClassIds.length} subjek berdaftar
                         </div>
                       </td>
 
-                      <td className="py-3.5 px-4 text-right font-mono text-slate-700">
-                        RM {payment.amountDue.toFixed(2)}
+                      <td className="py-3.5 px-4 text-right font-mono">
+                        {isExempt ? (
+                          <div>
+                            <span className="text-sky-700 font-semibold">RM 0.00</span>
+                            <span className="text-[10px] text-slate-400 line-through block">
+                              RM {student.monthlyFee.toFixed(2)}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-700">RM {payment.amountDue.toFixed(2)}</span>
+                        )}
                       </td>
 
-                      <td className="py-3.5 px-4 text-right font-mono font-bold text-slate-900">
-                        RM {payment.amountPaid.toFixed(2)}
+                      <td className="py-3.5 px-4 text-right font-mono font-bold">
+                        {isExempt ? (
+                          <span className="text-slate-400 font-normal">-</span>
+                        ) : (
+                          <span className="text-slate-900">RM {payment.amountPaid.toFixed(2)}</span>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 text-center">
                         {payment.status === 'paid' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold whitespace-nowrap">
                             <CheckCircle className="w-3 h-3" />
                             Lunas
                           </span>
                         )}
                         {payment.status === 'partial' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold whitespace-nowrap">
                             <Clock className="w-3 h-3" />
                             Separa (-RM{balance.toFixed(0)})
                           </span>
                         )}
                         {payment.status === 'unpaid' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold whitespace-nowrap">
                             <AlertTriangle className="w-3 h-3" />
                             Belum Bayar
+                          </span>
+                        )}
+                        {payment.status === 'exempt' && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300 text-[11px] font-semibold whitespace-nowrap">
+                            <CalendarOff className="w-3 h-3 text-sky-700" />
+                            Cuti / Dikecualikan
                           </span>
                         )}
                       </td>
 
                       <td className="py-3.5 px-4 text-slate-600">
-                        {payment.paymentDate ? (
+                        {isExempt ? (
+                          <span className="text-sky-700 text-[11px] font-medium">
+                            Tiada kelas bulan ini
+                          </span>
+                        ) : payment.paymentDate ? (
                           <div>
                             <span className="font-medium text-slate-800">{payment.paymentMethod}</span>
                             <span className="text-slate-400 text-[10px] block">{payment.paymentDate}</span>
@@ -669,20 +854,44 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          
-                          {/* Butang: Rekod / Kemaskini Bayaran */}
-                          <button
-                            onClick={() => handleOpenPayModal(payment, student)}
-                            title={isFullyPaid ? "Ubah atau Batal Bayaran" : "Rekod Bayaran"}
-                            className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors border ${
-                              isFullyPaid
-                                ? 'text-slate-700 bg-slate-100 hover:bg-slate-200 border-slate-300'
-                                : 'text-blue-700 bg-blue-50 hover:bg-blue-100 border-blue-200'
-                            }`}
-                          >
-                            {isFullyPaid ? 'Ubah / Batal' : 'Rekod Bayaran'}
-                          </button>
+                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                          {isExempt ? (
+                            <button
+                              onClick={() => handleRestoreFromLeave(payment, student)}
+                              title="Aktifkan semula bil jika pelajar hadir & perlu bayar"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg transition-colors border text-sky-800 bg-white hover:bg-sky-100 border-sky-200"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Aktifkan Bil
+                            </button>
+                          ) : (
+                            <>
+                              {/* Butang: Rekod / Kemaskini Bayaran */}
+                              <button
+                                onClick={() => handleOpenPayModal(payment, student)}
+                                title={isFullyPaid ? "Ubah atau Batal Bayaran" : "Rekod Bayaran"}
+                                className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors border ${
+                                  isFullyPaid
+                                    ? 'text-slate-700 bg-slate-100 hover:bg-slate-200 border-slate-300'
+                                    : 'text-blue-700 bg-blue-50 hover:bg-blue-100 border-blue-200'
+                                }`}
+                              >
+                                {isFullyPaid ? 'Ubah / Batal' : 'Rekod Bayaran'}
+                              </button>
+
+                              {/* Butang: Tanda Cuti Sebulan (pantas bagi rekod Belum Bayar) */}
+                              {payment.status === 'unpaid' && (
+                                <button
+                                  onClick={() => handleOpenLeaveModal(payment, student)}
+                                  title="Tanda murid cuti sebulan (dikecualikan yuran bulan ini)"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition-colors"
+                                >
+                                  <CalendarOff className="w-3.5 h-3.5 text-sky-700" />
+                                  Cuti
+                                </button>
+                              )}
+                            </>
+                          )}
 
                           {/* Butang: Papar Resit Rasmi */}
                           <button
@@ -693,8 +902,8 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
                             <Printer className="w-4 h-4" />
                           </button>
 
-                          {/* Butang: Peringatan WhatsApp (jika belum lunas) */}
-                          {!isFullyPaid && (
+                          {/* Butang: Peringatan WhatsApp (hanya jika belum lunas & bukan cuti) */}
+                          {!isFullyPaid && !isExempt && (
                             <button
                               onClick={() => handleSendWhatsAppReminder(payment, student)}
                               title="Hantar Peringatan Yuran WhatsApp ke Penjaga"
@@ -928,6 +1137,87 @@ export const FeeBillingHub: React.FC<FeeBillingHubProps> = ({
                 </div>
               </div>
 
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Tanda Cuti Sebulan (Dikecualikan Yuran) */}
+      {leaveTarget && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden my-8">
+            <div className="bg-sky-50 px-6 py-4 border-b border-sky-100 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-sky-100 text-sky-700">
+                  <CalendarOff className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">
+                    Tanda Cuti Sebulan
+                  </h3>
+                  <p className="text-[11px] text-sky-800">
+                    {formatMonthNameMalay(leaveTarget.payment.month)} · Dikecualikan Yuran (RM 0.00)
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setLeaveTarget(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmMarkLeave} className="p-6 space-y-4 text-xs">
+              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
+                <span className="text-[11px] text-slate-500 block">Pelajar:</span>
+                <span className="font-bold text-slate-900 text-sm">{leaveTarget.student.name}</span>
+                <span className="text-[11px] text-slate-500 block mt-0.5">
+                  Rekod ini akan ditukar daripada <strong>Belum Bayar</strong> kepada <strong>Cuti / Dikecualikan</strong> supaya tidak dikira sebagai tunggakan.
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">
+                  Sebab / Catatan Cuti
+                </label>
+                <input
+                  type="text"
+                  value={leaveReasonInput}
+                  onChange={(e) => setLeaveReasonInput(e.target.value)}
+                  placeholder="Contoh: Cuti sekolah / melancong"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-sky-500 bg-white"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {['Cuti sekolah / melancong', 'Cuti sebulan', 'Urusan keluarga'].map(preset => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setLeaveReasonInput(preset)}
+                      className="text-[11px] px-2.5 py-1 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 font-medium transition-colors"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLeaveTarget(null)}
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors font-medium"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors font-semibold shadow-sm"
+                >
+                  <CalendarOff className="w-3.5 h-3.5" />
+                  Sahkan Cuti (RM 0)
+                </button>
+              </div>
             </form>
           </div>
         </div>
